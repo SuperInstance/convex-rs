@@ -1,7 +1,7 @@
 //! Duality theory: Lagrangian, strong/weak duality, Slater's condition.
 
 use crate::DVector;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// Type alias for scalar constraint functions.
 pub type ConstraintFn = fn(&DVector<f64>) -> f64;
@@ -39,7 +39,12 @@ impl Lagrangian {
     }
 
     /// Gradient of the Lagrangian w.r.t. x.
-    pub fn gradient(&self, x: &DVector<f64>, lambda: &DVector<f64>, nu: &DVector<f64>) -> DVector<f64> {
+    pub fn gradient(
+        &self,
+        x: &DVector<f64>,
+        lambda: &DVector<f64>,
+        nu: &DVector<f64>,
+    ) -> DVector<f64> {
         let mut grad = (self.objective_grad)(x);
         for (i, g_grad) in self.ineq_grads.iter().enumerate() {
             grad += g_grad(x) * lambda[i];
@@ -151,14 +156,8 @@ impl OptimalityCertificate {
         let grad = lagrangian.gradient(x, lambda, nu);
         let stationarity_norm = grad.norm();
 
-        let primal_feasible = lagrangian
-            .ineq_constraints
-            .iter()
-            .all(|g| g(x) <= tol)
-            && lagrangian
-                .eq_constraints
-                .iter()
-                .all(|h| (h(x)).abs() < tol);
+        let primal_feasible = lagrangian.ineq_constraints.iter().all(|g| g(x) <= tol)
+            && lagrangian.eq_constraints.iter().all(|h| (h(x)).abs() < tol);
 
         let dual_feasible = lambda.iter().all(|&l| l >= -tol);
 
@@ -194,11 +193,9 @@ mod tests {
             objective: |x: &DVector<f64>| x[0] * x[0] + x[1] * x[1],
             objective_grad: |x: &DVector<f64>| DVector::from_vec(vec![2.0 * x[0], 2.0 * x[1]]),
             ineq_constraints: vec![
-                |x: &DVector<f64>| x[0] + x[1] - 1.0,  // x1 + x2 <= 1
+                |x: &DVector<f64>| x[0] + x[1] - 1.0, // x1 + x2 <= 1
             ],
-            ineq_grads: vec![
-                |_: &DVector<f64>| DVector::from_vec(vec![1.0, 1.0]),
-            ],
+            ineq_grads: vec![|_: &DVector<f64>| DVector::from_vec(vec![1.0, 1.0])],
             eq_constraints: vec![],
             eq_grads: vec![],
         }
@@ -248,9 +245,7 @@ mod tests {
 
     #[test]
     fn test_slaters_condition_satisfied() {
-        let ineq = vec![
-            |x: &DVector<f64>| x[0] + x[1] - 1.0,
-        ];
+        let ineq = vec![|x: &DVector<f64>| x[0] + x[1] - 1.0];
         let eq: Vec<fn(&DVector<f64>) -> f64> = vec![];
         let x = DVector::from_vec(vec![0.2, 0.3]);
         assert!(check_slaters_condition(&ineq, &eq, &x));
@@ -258,9 +253,7 @@ mod tests {
 
     #[test]
     fn test_slaters_condition_violated() {
-        let ineq = vec![
-            |x: &DVector<f64>| x[0] + x[1] - 1.0,
-        ];
+        let ineq = vec![|x: &DVector<f64>| x[0] + x[1] - 1.0];
         let eq: Vec<fn(&DVector<f64>) -> f64> = vec![];
         let x = DVector::from_vec(vec![0.6, 0.5]);
         assert!(!check_slaters_condition(&ineq, &eq, &x));

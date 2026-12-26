@@ -1,28 +1,42 @@
 //! Quadratic programming: KKT conditions, active set method.
 
-use crate::{DVector, DMatrix};
-use serde::{Serialize, Deserialize};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// Quadratic program: minimize 0.5 x^T Q x + c^T x subject to Ax <= b, Ex = d.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QPProblem {
     pub q: DMatrix<f64>,
     pub c: DVector<f64>,
-    pub a: DMatrix<f64>,  // Inequality constraints: Ax <= b
+    pub a: DMatrix<f64>, // Inequality constraints: Ax <= b
     pub b: DVector<f64>,
-    pub e: Option<DMatrix<f64>>,  // Equality constraints: Ex = d
+    pub e: Option<DMatrix<f64>>, // Equality constraints: Ex = d
     pub d: Option<DVector<f64>>,
 }
 
 impl QPProblem {
     pub fn new(q: DMatrix<f64>, c: DVector<f64>, a: DMatrix<f64>, b: DVector<f64>) -> Self {
-        Self { q, c, a, b, e: None, d: None }
+        Self {
+            q,
+            c,
+            a,
+            b,
+            e: None,
+            d: None,
+        }
     }
 
     pub fn with_equality(mut self, e: DMatrix<f64>, d: DVector<f64>) -> Self {
         self.e = Some(e.clone());
         self.d = Some(d.clone());
-        Self { q: self.q, c: self.c, a: self.a, b: self.b, e: Some(e), d: Some(d) }
+        Self {
+            q: self.q,
+            c: self.c,
+            a: self.a,
+            b: self.b,
+            e: Some(e),
+            d: Some(d),
+        }
     }
 }
 
@@ -33,8 +47,8 @@ pub struct QPResult {
     pub objective_value: f64,
     pub converged: bool,
     pub iterations: usize,
-    pub lambda: DVector<f64>,  // Dual variables for inequalities
-    pub nu: Option<DVector<f64>>,  // Dual variables for equalities
+    pub lambda: DVector<f64>,     // Dual variables for inequalities
+    pub nu: Option<DVector<f64>>, // Dual variables for equalities
 }
 
 /// KKT conditions for a QP.
@@ -89,9 +103,7 @@ impl KKTConditions {
             && primal_ineq.iter().all(|v| *v <= tol)
             && lambda.iter().all(|v| *v >= -tol)
             && comp_slack.abs() < tol
-            && primal_eq
-                .as_ref()
-                .is_none_or(|eq| eq.norm() < tol);
+            && primal_eq.as_ref().is_none_or(|eq| eq.norm() < tol);
 
         KKTConditions {
             stationarity,
@@ -113,7 +125,10 @@ pub struct ActiveSetQP {
 
 impl Default for ActiveSetQP {
     fn default() -> Self {
-        Self { max_iter: 200, tol: 1e-8 }
+        Self {
+            max_iter: 200,
+            tol: 1e-8,
+        }
     }
 }
 
@@ -273,7 +288,11 @@ mod tests {
         let result = solver.solve(&problem);
         // The optimal solution is x = (0.5, 1.5) with λ = 3
         // obj = 0.5*0.5 + 0.5*4.5 - 2 - 9 = -8.25
-        assert!(result.objective_value < -7.0, "obj = {}", result.objective_value);
+        assert!(
+            result.objective_value < -7.0,
+            "obj = {}",
+            result.objective_value
+        );
         assert_abs_diff_eq!(result.x[0] + result.x[1], 2.0, epsilon = 0.2);
     }
 
@@ -325,18 +344,21 @@ mod tests {
         // min (x-1)^2 + (y-1)^2 s.t. 0 <= x <= 0.5, 0 <= y <= 0.5
         let q = DMatrix::from_row_slice(2, 2, &[2.0, 0.0, 0.0, 2.0]);
         let c = DVector::from_vec(vec![-2.0, -2.0]);
-        let a = DMatrix::from_row_slice(4, 2, &[
-            1.0, 0.0,
-            0.0, 1.0,
-            -1.0, 0.0,
-            0.0, -1.0,
-        ]);
+        let a = DMatrix::from_row_slice(4, 2, &[1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, -1.0]);
         let b = DVector::from_vec(vec![0.5, 0.5, 0.0, 0.0]);
         let problem = QPProblem::new(q, c, a, b);
         let solver = ActiveSetQP::new(500, 1e-8);
         let result = solver.solve(&problem);
         // Optimal: x = (0.5, 0.5)
-        assert!(result.x[0] >= 0.4 && result.x[0] <= 0.6, "x[0] = {}", result.x[0]);
-        assert!(result.x[1] >= 0.4 && result.x[1] <= 0.6, "x[1] = {}", result.x[1]);
+        assert!(
+            result.x[0] >= 0.4 && result.x[0] <= 0.6,
+            "x[0] = {}",
+            result.x[0]
+        );
+        assert!(
+            result.x[1] >= 0.4 && result.x[1] <= 0.6,
+            "x[1] = {}",
+            result.x[1]
+        );
     }
 }

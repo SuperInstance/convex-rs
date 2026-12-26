@@ -1,7 +1,7 @@
 //! Linear programming: simplex method basics, duality.
 
-use crate::{DVector, DMatrix};
-use serde::{Serialize, Deserialize};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// Standard form LP: minimize c^T x subject to Ax = b, x >= 0.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,7 +39,10 @@ pub struct SimplexMethod {
 
 impl Default for SimplexMethod {
     fn default() -> Self {
-        Self { max_iter: 1000, tol: 1e-10 }
+        Self {
+            max_iter: 1000,
+            tol: 1e-10,
+        }
     }
 }
 
@@ -255,11 +258,13 @@ mod tests {
         // Convert to min: min -3x1 - 5x2
         // Add slacks: x1+s1=4, 2x2+s2=12, 3x1+5x2+s3=15
         let c = DVector::from_vec(vec![-3.0, -5.0, 0.0, 0.0, 0.0]);
-        let a = DMatrix::from_row_slice(3, 5, &[
-            1.0, 0.0, 1.0, 0.0, 0.0,
-            0.0, 2.0, 0.0, 1.0, 0.0,
-            3.0, 5.0, 0.0, 0.0, 1.0,
-        ]);
+        let a = DMatrix::from_row_slice(
+            3,
+            5,
+            &[
+                1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 3.0, 5.0, 0.0, 0.0, 1.0,
+            ],
+        );
         let b = DVector::from_vec(vec![4.0, 12.0, 15.0]);
         let problem = LPProblem::new(c, a, b);
 

@@ -1,9 +1,9 @@
 //! Resource allocation: optimal distribution under constraints.
 
-use crate::{DVector, DMatrix};
 use crate::convex_functions::Objective;
 use crate::gradient_descent::{GradientDescent, StepSize};
-use serde::{Serialize, Deserialize};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// A resource allocation agent with utility function and budget constraint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,7 +19,12 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(id: usize, utility_weights: DVector<f64>, risk_aversion: f64, budget: f64) -> Self {
-        Self { id, utility_weights, risk_aversion, budget }
+        Self {
+            id,
+            utility_weights,
+            risk_aversion,
+            budget,
+        }
     }
 
     /// Compute utility for a given resource allocation.
@@ -99,7 +104,11 @@ impl Objective for SocialWelfareObjective {
 impl ResourceAllocation {
     pub fn new(agents: Vec<Agent>, total_resources: DVector<f64>) -> Self {
         let n_resources = total_resources.nrows();
-        Self { agents, total_resources, n_resources }
+        Self {
+            agents,
+            total_resources,
+            n_resources,
+        }
     }
 
     /// Solve: maximize social welfare = Σ U_i(x_i) subject to:
@@ -117,7 +126,8 @@ impl ResourceAllocation {
         for i in 0..n_agents {
             let share = self.agents[i].budget / total_budget;
             for j in 0..n_res {
-                x[i * n_res + j] = share * self.total_resources[j] / (1.0 + self.agents[i].risk_aversion);
+                x[i * n_res + j] =
+                    share * self.total_resources[j] / (1.0 + self.agents[i].risk_aversion);
             }
         }
 
@@ -129,7 +139,11 @@ impl ResourceAllocation {
 
         // Use projected gradient descent
         let gd = GradientDescent::new(
-            StepSize::Backtracking { alpha: 1.0, beta: 0.8, c: 1e-4 },
+            StepSize::Backtracking {
+                alpha: 1.0,
+                beta: 0.8,
+                c: 1e-4,
+            },
             2000,
             1e-8,
         );
@@ -240,10 +254,10 @@ mod tests {
         assert!(result.feasible);
         assert_eq!(result.allocations.len(), 2);
         // Total allocation shouldn't exceed total resources
-        let total_alloc: DVector<f64> = result.allocations.iter().fold(
-            DVector::zeros(2),
-            |acc, a| acc + a,
-        );
+        let total_alloc: DVector<f64> = result
+            .allocations
+            .iter()
+            .fold(DVector::zeros(2), |acc, a| acc + a);
         assert!(total_alloc[0] <= 20.0 + 1e-6);
         assert!(total_alloc[1] <= 20.0 + 1e-6);
     }

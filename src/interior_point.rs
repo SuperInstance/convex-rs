@@ -1,10 +1,10 @@
 //! Interior point methods: barrier functions, central path.
 
-use crate::DVector;
+use crate::convex_functions::Objective;
 #[cfg(test)]
 use crate::DMatrix;
-use crate::convex_functions::Objective;
-use serde::{Serialize, Deserialize};
+use crate::DVector;
+use serde::{Deserialize, Serialize};
 
 /// Type alias for inequality constraint closures.
 pub type ConstraintFn = Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>;
@@ -19,10 +19,7 @@ pub struct LogBarrier {
 }
 
 impl LogBarrier {
-    pub fn new(
-        constraints: Vec<ConstraintFn>,
-        t: f64,
-    ) -> Self {
+    pub fn new(constraints: Vec<ConstraintFn>, t: f64) -> Self {
         Self { constraints, t }
     }
 
@@ -84,7 +81,7 @@ pub struct IPMResult {
 pub struct InteriorPoint {
     pub max_outer: usize,
     pub max_inner: usize,
-    pub mu: f64,           // Barrier parameter growth factor
+    pub mu: f64, // Barrier parameter growth factor
     pub tol: f64,
     pub initial_t: f64,
 }
@@ -203,8 +200,10 @@ mod tests {
     fn _box_constraints(n: usize) -> Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> {
         let mut constraints = Vec::new();
         for i in 0..n {
-            constraints.push(Box::new(move |x: &DVector<f64>| x[i] - 1.0) as Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>);
-            constraints.push(Box::new(move |x: &DVector<f64>| -x[i] - 0.5) as Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>);
+            constraints.push(Box::new(move |x: &DVector<f64>| x[i] - 1.0)
+                as Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>);
+            constraints.push(Box::new(move |x: &DVector<f64>| -x[i] - 0.5)
+                as Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>);
         }
         constraints
     }
@@ -223,9 +222,8 @@ mod tests {
 
     #[test]
     fn test_barrier_infeasible() {
-        let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
-            Box::new(|x: &DVector<f64>| x[0] - 1.0),
-        ];
+        let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> =
+            vec![Box::new(|x: &DVector<f64>| x[0] - 1.0)];
         let barrier = LogBarrier::new(constraints, 1.0);
         let x = DVector::from_vec(vec![2.0]);
         assert!(!barrier.is_strictly_feasible(&x));
@@ -261,8 +259,8 @@ mod tests {
         let f = QuadraticFunction::new(q, c);
 
         let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
-            Box::new(|x: &DVector<f64>| x[0] - 2.0),   // x <= 2
-            Box::new(|x: &DVector<f64>| -x[0] - 1.0),   // x >= -1
+            Box::new(|x: &DVector<f64>| x[0] - 2.0),  // x <= 2
+            Box::new(|x: &DVector<f64>| -x[0] - 1.0), // x >= -1
         ];
         let barrier = LogBarrier::new(constraints, 1.0);
 
@@ -280,8 +278,8 @@ mod tests {
         let f = QuadraticFunction::new(q, c);
 
         let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
-            Box::new(|x: &DVector<f64>| x[0] - 1.0),   // x <= 1
-            Box::new(|x: &DVector<f64>| -x[0]),          // x >= 0
+            Box::new(|x: &DVector<f64>| x[0] - 1.0), // x <= 1
+            Box::new(|x: &DVector<f64>| -x[0]),      // x >= 0
         ];
         let barrier = LogBarrier::new(constraints, 1.0);
 

@@ -1,12 +1,13 @@
 //! Proximal operators: soft thresholding, proximal gradient method.
 
-use crate::{DVector, DMatrix};
 use crate::convex_functions::Objective;
-use serde::{Serialize, Deserialize};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// Soft thresholding operator: prox_{λ||·||_1}(x) = sign(x) * max(|x| - λ, 0).
 pub fn soft_threshold(x: &DVector<f64>, lambda: f64) -> DVector<f64> {
-    let data: Vec<f64> = x.iter()
+    let data: Vec<f64> = x
+        .iter()
         .map(|&xi| {
             if xi > lambda {
                 xi - lambda
@@ -120,7 +121,8 @@ impl ProximalGradient {
 
             if grad_norm < self.tol && k > 0 {
                 let residual = a * &x - b;
-                let final_obj = 0.5 * residual.norm_squared() / n + lambda * x.iter().map(|v| v.abs()).sum::<f64>();
+                let final_obj = 0.5 * residual.norm_squared() / n
+                    + lambda * x.iter().map(|v| v.abs()).sum::<f64>();
                 return ProxGradResult {
                     x,
                     objective_value: final_obj,
@@ -148,7 +150,8 @@ impl ProximalGradient {
         }
 
         let residual = a * &x - b;
-        let final_obj = 0.5 * residual.norm_squared() / n + lambda * x.iter().map(|v| v.abs()).sum::<f64>();
+        let final_obj =
+            0.5 * residual.norm_squared() / n + lambda * x.iter().map(|v| v.abs()).sum::<f64>();
         let grad = &ata * &x - &atb;
 
         ProxGradResult {

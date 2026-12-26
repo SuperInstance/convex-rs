@@ -1,7 +1,7 @@
 //! Convex functions: verification, epigraphs, subgradients.
 
-use crate::{DVector, DMatrix};
-use serde::{Serialize, Deserialize};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// Trait for objective functions used in optimization.
 pub trait Objective: Send + Sync {
@@ -147,10 +147,7 @@ mod tests {
     use approx::assert_abs_diff_eq;
 
     fn make_convex_quadratic() -> QuadraticFunction {
-        let q = DMatrix::from_row_slice(2, 2, &[
-            2.0, 0.0,
-            0.0, 4.0,
-        ]);
+        let q = DMatrix::from_row_slice(2, 2, &[2.0, 0.0, 0.0, 4.0]);
         let c = DVector::from_vec(vec![0.0, 0.0]);
         QuadraticFunction::new(q, c)
     }
@@ -198,10 +195,7 @@ mod tests {
 
     #[test]
     fn test_non_convex_quadratic() {
-        let q = DMatrix::from_row_slice(2, 2, &[
-            -2.0, 0.0,
-            0.0, 1.0,
-        ]);
+        let q = DMatrix::from_row_slice(2, 2, &[-2.0, 0.0, 0.0, 1.0]);
         let c = DVector::from_vec(vec![0.0, 0.0]);
         let f = QuadraticFunction::new(q, c);
         assert!(!f.is_convex());

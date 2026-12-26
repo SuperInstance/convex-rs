@@ -1,7 +1,7 @@
 //! Convex sets: verification, membership tests, projections.
 
-use crate::{DVector, DMatrix};
-use serde::{Serialize, Deserialize};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// A convex set representation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,7 +13,10 @@ pub enum ConvexSet {
     /// Ball: {x | ||x - c|| <= r}
     Ball { center: DVector<f64>, radius: f64 },
     /// Box: {x | l <= x <= u} (component-wise)
-    Box { lower: DVector<f64>, upper: DVector<f64> },
+    Box {
+        lower: DVector<f64>,
+        upper: DVector<f64>,
+    },
     /// Polyhedron: {x | Ax <= b, Cx = d}
     Polyhedron {
         a: DMatrix<f64>,
@@ -38,12 +41,11 @@ impl ConvexSet {
                 let diff = x - center;
                 diff.norm() <= radius + tol
             }
-            ConvexSet::Box { lower, upper } => {
-                x.iter()
-                    .zip(lower.iter())
-                    .zip(upper.iter())
-                    .all(|((xi, li), ui)| *li - tol <= *xi && *xi <= *ui + tol)
-            }
+            ConvexSet::Box { lower, upper } => x
+                .iter()
+                .zip(lower.iter())
+                .zip(upper.iter())
+                .all(|((xi, li), ui)| *li - tol <= *xi && *xi <= *ui + tol),
             ConvexSet::Polyhedron { a, b, c, d } => {
                 let ax = a * x;
                 if !ax.iter().zip(b.iter()).all(|(v, bi)| *v <= bi + tol) {
@@ -51,7 +53,10 @@ impl ConvexSet {
                 }
                 if let (Some(c_mat), Some(d_vec)) = (c, d) {
                     let cx = c_mat * x;
-                    return cx.iter().zip(d_vec.iter()).all(|(v, di)| (*v - di).abs() < tol);
+                    return cx
+                        .iter()
+                        .zip(d_vec.iter())
+                        .all(|(v, di)| (*v - di).abs() < tol);
                 }
                 true
             }
@@ -68,7 +73,8 @@ impl ConvexSet {
     pub fn project(&self, x: &DVector<f64>) -> DVector<f64> {
         match self {
             ConvexSet::Box { lower, upper } => {
-                let data: Vec<f64> = x.iter()
+                let data: Vec<f64> = x
+                    .iter()
                     .zip(lower.iter())
                     .zip(upper.iter())
                     .map(|((xi, li), ui)| xi.max(*li).min(*ui))
@@ -161,14 +167,20 @@ mod tests {
     #[test]
     fn test_ball_contains_center() {
         let center = DVector::from_vec(vec![1.0, 2.0, 3.0]);
-        let ball = ConvexSet::Ball { center: center.clone(), radius: 2.0 };
+        let ball = ConvexSet::Ball {
+            center: center.clone(),
+            radius: 2.0,
+        };
         assert!(ball.contains(&center, 1e-10));
     }
 
     #[test]
     fn test_ball_boundary() {
         let center = DVector::from_vec(vec![0.0, 0.0]);
-        let ball = ConvexSet::Ball { center: center.clone(), radius: 1.0 };
+        let ball = ConvexSet::Ball {
+            center: center.clone(),
+            radius: 1.0,
+        };
         let on_boundary = DVector::from_vec(vec![1.0, 0.0]);
         assert!(ball.contains(&on_boundary, 1e-10));
     }
@@ -176,7 +188,10 @@ mod tests {
     #[test]
     fn test_ball_outside() {
         let center = DVector::from_vec(vec![0.0, 0.0]);
-        let ball = ConvexSet::Ball { center, radius: 1.0 };
+        let ball = ConvexSet::Ball {
+            center,
+            radius: 1.0,
+        };
         let outside = DVector::from_vec(vec![2.0, 0.0]);
         assert!(!ball.contains(&outside, 1e-10));
     }
@@ -235,7 +250,10 @@ mod tests {
     #[test]
     fn test_project_onto_ball() {
         let center = DVector::from_vec(vec![0.0, 0.0]);
-        let ball = ConvexSet::Ball { center, radius: 1.0 };
+        let ball = ConvexSet::Ball {
+            center,
+            radius: 1.0,
+        };
         let point = DVector::from_vec(vec![3.0, 4.0]);
         let proj = ball.project(&point);
         assert_abs_diff_eq!(proj.norm(), 1.0, epsilon = 1e-10);
@@ -271,9 +289,18 @@ mod tests {
     #[test]
     fn test_all_sets_are_convex() {
         let sets = vec![
-            ConvexSet::Ball { center: DVector::zeros(2), radius: 1.0 },
-            ConvexSet::Box { lower: DVector::from_vec(vec![-1.0, -1.0]), upper: DVector::from_vec(vec![1.0, 1.0]) },
-            ConvexSet::Halfspace { a: DVector::from_vec(vec![1.0, 0.0]), b: 1.0 },
+            ConvexSet::Ball {
+                center: DVector::zeros(2),
+                radius: 1.0,
+            },
+            ConvexSet::Box {
+                lower: DVector::from_vec(vec![-1.0, -1.0]),
+                upper: DVector::from_vec(vec![1.0, 1.0]),
+            },
+            ConvexSet::Halfspace {
+                a: DVector::from_vec(vec![1.0, 0.0]),
+                b: 1.0,
+            },
             ConvexSet::Simplex { n: 3 },
         ];
         for s in &sets {

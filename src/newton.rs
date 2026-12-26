@@ -1,10 +1,10 @@
 //! Newton's method: Hessian-based, damped Newton, convergence analysis.
 
-use crate::DVector;
+use crate::convex_functions::Objective;
 #[cfg(test)]
 use crate::DMatrix;
-use crate::convex_functions::Objective;
-use serde::{Serialize, Deserialize};
+use crate::DVector;
+use serde::{Deserialize, Serialize};
 
 /// Newton step result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +48,11 @@ impl Default for NewtonMethod {
 
 impl NewtonMethod {
     pub fn new(max_iter: usize, tol: f64) -> Self {
-        Self { max_iter, tol, ..Default::default() }
+        Self {
+            max_iter,
+            tol,
+            ..Default::default()
+        }
     }
 
     /// Pure Newton (no line search, damping = 1).
