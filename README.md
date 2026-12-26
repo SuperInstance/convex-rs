@@ -6,13 +6,13 @@
 
 Pure Rust implementations of the core algorithms of convex optimization — gradient descent, Newton's method, interior point methods, linear programming, quadratic programming, duality theory, proximal operators, and resource allocation.
 
-~2,900 lines of source, 78 tests, zero unsafe code.
+Zero unsafe code. LP, QP, projections, the interior point method and resource allocation are checked against brute force on small random problems.
 
 ## Install
 
 ```toml
 [dependencies]
-convex-rs = "0.1"
+convex-rs = "0.1.1"
 ```
 
 ## Quick Start
@@ -75,6 +75,22 @@ let result = pg.lasso(&a, &b, 1.0, &DVector::zeros(2));
 | `proximal` | Soft-thresholding, L1/L2 proximal operators, FISTA-accelerated Lasso |
 | `resource_allocation` | Resource allocation with utility functions and budget constraints |
 
+## What `converged` means, and what is not supported
+
+- LP and QP: the answer was checked against the original data (feasibility and KKT or duality gap).
+- QP needs a symmetric positive definite `Q`. Anything else returns `converged: false`.
+- Interior point: the gap bound `m / t` is below `tol`. That bound holds for convex problems only, and needs a strictly feasible start.
+- Gradient descent and Newton: the gradient is small. That is a minimum only if the function is convex.
+- `allocate` needs positive risk aversion for every agent.
+- The solvers are dense. They are meant for small problems.
+
+## Version history
+
+| Version | Released | Changes |
+|---|---|---|
+| 0.1.1 | see crates.io | Correct simplex, QP, projections and interior point. MIT licence. |
+| 0.1.0 | see crates.io | First release. |
+
 ## License
 
-MIT OR Apache-2.0
+MIT

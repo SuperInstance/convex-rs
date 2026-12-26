@@ -123,13 +123,15 @@ where
 {
     // Check all inequality constraints strictly < 0
     for g in ineq_constraints {
-        if g(x) >= 0.0 {
+        let value = g(x);
+        if value.is_nan() || value >= 0.0 {
             return false;
         }
     }
     // Check all equality constraints = 0
     for h in eq_constraints {
-        if (h(x)).abs() > 1e-10 {
+        let value = h(x).abs();
+        if value.is_nan() || value > 1e-10 {
             return false;
         }
     }
@@ -153,6 +155,17 @@ impl OptimalityCertificate {
         nu: &DVector<f64>,
         tol: f64,
     ) -> Self {
+        if lambda.len() != lagrangian.ineq_constraints.len()
+            || nu.len() != lagrangian.eq_constraints.len()
+        {
+            return OptimalityCertificate {
+                stationarity_norm: f64::NAN,
+                primal_feasible: false,
+                dual_feasible: false,
+                complementarity_gap: f64::NAN,
+                is_optimal: false,
+            };
+        }
         let grad = lagrangian.gradient(x, lambda, nu);
         let stationarity_norm = grad.norm();
 

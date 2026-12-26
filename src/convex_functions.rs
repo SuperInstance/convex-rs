@@ -11,7 +11,7 @@ pub trait Objective: Send + Sync {
     fn gradient(&self, x: &DVector<f64>) -> DVector<f64>;
     /// Hessian at x (optional, default panics).
     fn hessian(&self, _x: &DVector<f64>) -> DMatrix<f64> {
-        unimplemented!("Hessian not available for this function")
+        DMatrix::from_element(_x.len(), _x.len(), f64::NAN)
     }
     /// Whether this function has a Hessian implementation.
     fn has_hessian(&self) -> bool {
@@ -46,7 +46,7 @@ impl QuadraticFunction {
         if !is_pd(&self.q) {
             return None;
         }
-        let qr = self.q.clone().qr();
+        let qr = self.hessian(&self.c).qr();
         let x_star = qr.solve(&-&self.c)?;
         let val = self.eval(&x_star);
         Some((x_star, val))
@@ -59,11 +59,11 @@ impl Objective for QuadraticFunction {
     }
 
     fn gradient(&self, x: &DVector<f64>) -> DVector<f64> {
-        &self.q * x + &self.c
+        (&self.q * x + self.q.tr_mul(x)) * 0.5 + &self.c
     }
 
     fn hessian(&self, _x: &DVector<f64>) -> DMatrix<f64> {
-        self.q.clone()
+        (&self.q + self.q.transpose()) * 0.5
     }
 
     fn has_hessian(&self) -> bool {
@@ -73,6 +73,9 @@ impl Objective for QuadraticFunction {
 
 /// Check if a matrix is positive semidefinite.
 pub fn is_psd(m: &DMatrix<f64>) -> bool {
+    if !m.is_square() || m.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
     let symmetric = (m + m.transpose()) * 0.5;
     let eig = symmetric.symmetric_eigen();
     eig.eigenvalues.iter().all(|&v| v >= -1e-10)
@@ -80,6 +83,9 @@ pub fn is_psd(m: &DMatrix<f64>) -> bool {
 
 /// Check if a matrix is positive definite.
 pub fn is_pd(m: &DMatrix<f64>) -> bool {
+    if !m.is_square() || m.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
     let symmetric = (m + m.transpose()) * 0.5;
     let eig = symmetric.symmetric_eigen();
     eig.eigenvalues.iter().all(|&v| v > 1e-10)
@@ -94,12 +100,13 @@ pub fn verify_convexity_line(
     n_samples: usize,
     tol: f64,
 ) -> bool {
+    let n_samples = n_samples.max(1);
     for i in 0..=n_samples {
         let theta = i as f64 / n_samples as f64;
         let mid = x * (1.0 - theta) + y * theta;
         let f_mid = f.eval(&mid);
         let f_line = (1.0 - theta) * f.eval(x) + theta * f.eval(y);
-        if f_mid > f_line + tol {
+        if f_mid.is_nan() || f_line.is_nan() || f_mid > f_line + tol {
             return false;
         }
     }

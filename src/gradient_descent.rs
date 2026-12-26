@@ -66,10 +66,16 @@ impl GradientDescent {
     /// Run gradient descent.
     pub fn optimize(&self, f: &dyn Objective, x0: &DVector<f64>) -> GDResult {
         let mut x = x0.clone();
-        let mut history = Vec::with_capacity(self.max_iter);
+        let mut history = Vec::new();
         let mut converged = false;
 
-        for k in 0..self.max_iter {
+        // A shrink factor outside (0, 1) would never end the line search.
+        let max_iter = match self.step_size {
+            StepSize::Backtracking { beta, .. } if !(beta > 0.0 && beta < 1.0) => 0,
+            _ => self.max_iter,
+        };
+
+        for k in 0..max_iter {
             let val = f.eval(&x);
             let grad = f.gradient(&x);
             let grad_norm = grad.norm();
@@ -88,6 +94,10 @@ impl GradientDescent {
                 };
             }
 
+            if !grad_norm.is_finite() {
+                break;
+            }
+
             let alpha = self.compute_step(f, &x, &grad, k);
 
             x = &x - &grad * alpha;
@@ -100,7 +110,7 @@ impl GradientDescent {
         GDResult {
             x,
             value: val,
-            iterations: self.max_iter,
+            iterations: history.len() - 1,
             converged,
             gradient_norm: grad.norm(),
             history,
@@ -157,6 +167,9 @@ pub fn estimate_convergence_rate(history: &[f64]) -> f64 {
 
 /// Compute the Lipschitz constant of the gradient from a quadratic function's Hessian.
 pub fn lipschitz_constant(hessian: &DMatrix<f64>) -> f64 {
+    if !hessian.is_square() || hessian.iter().any(|v| !v.is_finite()) {
+        return f64::NAN;
+    }
     let sym = (hessian + hessian.transpose()) * 0.5;
     let eig = sym.symmetric_eigen();
     eig.eigenvalues

@@ -13,6 +13,8 @@ pub fn soft_threshold(x: &DVector<f64>, lambda: f64) -> DVector<f64> {
                 xi - lambda
             } else if xi < -lambda {
                 xi + lambda
+            } else if xi.is_nan() {
+                xi
             } else {
                 0.0
             }
@@ -38,7 +40,7 @@ pub fn prox_quadratic(x: &DVector<f64>, q: &DMatrix<f64>, t: f64) -> DVector<f64
     let i_plus_tq = DMatrix::identity(n, n) + q * t;
     match i_plus_tq.try_inverse() {
         Some(inv) => inv * x,
-        None => x.clone(),
+        None => DVector::from_element(n, f64::NAN),
     }
 }
 
@@ -49,6 +51,7 @@ pub struct ProxGradResult {
     pub objective_value: f64,
     pub iterations: usize,
     pub converged: bool,
+    /// Length of one proximal step divided by the step size; zero at a solution.
     pub gradient_norm: f64,
     pub history: Vec<f64>,
 }
@@ -107,35 +110,46 @@ impl ProximalGradient {
         let mut x = x0.clone();
         let mut y = x.clone();
         let mut t = 1.0;
-        let mut history = Vec::with_capacity(self.max_iter);
+        let mut history = Vec::new();
+        let valid = a.nrows() == b.len()
+            && a.ncols() == x0.len()
+            && a.nrows() > 0
+            && a.iter()
+                .chain(b.iter())
+                .chain(x0.iter())
+                .all(|v| v.is_finite())
+            && lambda >= 0.0
+            && lambda.is_finite()
+            && self.step_size > 0.0
+            && self.step_size.is_finite();
+        let objective = |z: &DVector<f64>| {
+            0.5 * (a * z - b).norm_squared() / n + lambda * z.iter().map(|v| v.abs()).sum::<f64>()
+        };
+        // Zero exactly at a solution: how far one proximal step moves z.
+        let residual = |z: &DVector<f64>| {
+            let grad = &ata * z - &atb;
+            let next = soft_threshold(&(z - grad * self.step_size), lambda * self.step_size);
+            (z - next).norm() / self.step_size
+        };
 
-        for k in 0..self.max_iter {
-            let obj_val = {
-                let residual = a * &y - b;
-                0.5 * residual.norm_squared() / n + lambda * y.iter().map(|v| v.abs()).sum::<f64>()
-            };
-            history.push(obj_val);
-
-            let grad = &ata * &y - &atb;
-            let grad_norm = grad.norm();
-
-            if grad_norm < self.tol && k > 0 {
-                let residual = a * &x - b;
-                let final_obj = 0.5 * residual.norm_squared() / n
-                    + lambda * x.iter().map(|v| v.abs()).sum::<f64>();
-                return ProxGradResult {
-                    x,
-                    objective_value: final_obj,
-                    iterations: k,
-                    converged: true,
-                    gradient_norm: grad_norm,
-                    history,
-                };
+        let mut iterations = 0;
+        let mut measure = f64::NAN;
+        let mut converged = false;
+        loop {
+            if !valid {
+                break;
             }
+            measure = residual(&x);
+            converged = measure < self.tol;
+            if converged || iterations >= self.max_iter || !measure.is_finite() {
+                break;
+            }
+            iterations += 1;
+            history.push(objective(&y));
 
             // Gradient step + proximal (soft thresholding)
-            let z = &y - &grad * self.step_size;
-            let x_new = soft_threshold(&z, lambda * self.step_size);
+            let grad = &ata * &y - &atb;
+            let x_new = soft_threshold(&(&y - grad * self.step_size), lambda * self.step_size);
 
             if self.use_acceleration {
                 let t_new = (1.0_f64 + (1.0_f64 + 4.0_f64 * t * t).sqrt()) / 2.0_f64;
@@ -149,17 +163,12 @@ impl ProximalGradient {
             }
         }
 
-        let residual = a * &x - b;
-        let final_obj =
-            0.5 * residual.norm_squared() / n + lambda * x.iter().map(|v| v.abs()).sum::<f64>();
-        let grad = &ata * &x - &atb;
-
         ProxGradResult {
+            objective_value: if valid { objective(&x) } else { f64::NAN },
             x,
-            objective_value: final_obj,
-            iterations: self.max_iter,
-            converged: grad.norm() < self.tol,
-            gradient_norm: grad.norm(),
+            iterations,
+            converged,
+            gradient_norm: measure,
             history,
         }
     }
@@ -172,16 +181,17 @@ impl ProximalGradient {
         x0: &DVector<f64>,
     ) -> ProxGradResult {
         let mut x = x0.clone();
-        let mut history = Vec::with_capacity(self.max_iter);
+        let mut history = Vec::new();
 
         for k in 0..self.max_iter {
             let val = f.eval(&x);
             history.push(val);
 
             let grad = f.gradient(&x);
-            let grad_norm = grad.norm();
+            let next = prox(&(&x - &grad * self.step_size));
+            let grad_norm = (&x - &next).norm() / self.step_size;
 
-            if grad_norm < self.tol {
+            if grad.iter().all(|v| v.is_finite()) && self.step_size > 0.0 && grad_norm < self.tol {
                 return ProxGradResult {
                     x,
                     objective_value: val,
@@ -191,9 +201,7 @@ impl ProximalGradient {
                     history,
                 };
             }
-
-            let z = &x - &grad * self.step_size;
-            x = prox(&z);
+            x = next;
         }
 
         let val = f.eval(&x);
@@ -202,7 +210,8 @@ impl ProximalGradient {
             objective_value: val,
             iterations: self.max_iter,
             converged: false,
-            gradient_norm: f.gradient(&x).norm(),
+            gradient_norm: (&x - prox(&(&x - f.gradient(&x) * self.step_size))).norm()
+                / self.step_size,
             history,
         }
     }

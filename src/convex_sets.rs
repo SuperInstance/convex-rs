@@ -1,5 +1,6 @@
 //! Convex sets: verification, membership tests, projections.
 
+use crate::quadratic_programming::{ActiveSetQP, QPProblem};
 use crate::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
 
@@ -70,18 +71,25 @@ impl ConvexSet {
     }
 
     /// Project a point onto the convex set.
+    ///
+    /// The result is all NaN when there is no nearest point to give: an empty
+    /// set, mismatched sizes, or non-finite input.
     pub fn project(&self, x: &DVector<f64>) -> DVector<f64> {
+        let none = || DVector::from_element(x.len(), f64::NAN);
+        if x.iter().any(|v| !v.is_finite()) || self.dim() != x.len() {
+            return none();
+        }
         match self {
             ConvexSet::Box { lower, upper } => {
-                let data: Vec<f64> = x
-                    .iter()
-                    .zip(lower.iter())
-                    .zip(upper.iter())
-                    .map(|((xi, li), ui)| xi.max(*li).min(*ui))
-                    .collect();
-                DVector::from_vec(data)
+                if upper.len() != x.len() || !lower.iter().zip(upper.iter()).all(|(l, u)| l <= u) {
+                    return none();
+                }
+                DVector::from_fn(x.len(), |i, _| x[i].max(lower[i]).min(upper[i]))
             }
             ConvexSet::Ball { center, radius } => {
+                if radius.is_nan() || *radius < 0.0 {
+                    return none();
+                }
                 let diff = x - center;
                 let norm = diff.norm();
                 if norm <= *radius {
@@ -90,8 +98,37 @@ impl ConvexSet {
                     center + (diff * (1.0 / norm)) * *radius
                 }
             }
+            ConvexSet::Halfspace { a, b } => {
+                let excess = a.dot(x) - b;
+                if excess <= 0.0 {
+                    x.clone()
+                } else if a.norm_squared() > 0.0 {
+                    x - a * (excess / a.norm_squared())
+                } else {
+                    none()
+                }
+            }
+            ConvexSet::Affine { a, b } => {
+                let none_row = DMatrix::zeros(0, x.len());
+                nearest(&none_row, &DVector::zeros(0), Some((a, b)), x).unwrap_or_else(none)
+            }
+            ConvexSet::Polyhedron { a, b, c, d } => {
+                let eq = c.as_ref().zip(d.as_ref());
+                nearest(a, b, eq, x).unwrap_or_else(none)
+            }
             ConvexSet::Simplex { n } => project_simplex(x, *n),
-            _ => x.clone(),
+        }
+    }
+
+    /// The number of coordinates of a point of this set.
+    fn dim(&self) -> usize {
+        match self {
+            ConvexSet::Ball { center, .. } => center.nrows(),
+            ConvexSet::Box { lower, .. } => lower.nrows(),
+            ConvexSet::Halfspace { a, .. } => a.nrows(),
+            ConvexSet::Affine { a, .. } => a.ncols(),
+            ConvexSet::Simplex { n } => *n,
+            ConvexSet::Polyhedron { a, .. } => a.ncols(),
         }
     }
 
@@ -101,10 +138,29 @@ impl ConvexSet {
     }
 }
 
+/// The point of {z | Az <= b, Ez = d} nearest to `x`, solved as a QP.
+fn nearest(
+    a: &DMatrix<f64>,
+    b: &DVector<f64>,
+    eq: Option<(&DMatrix<f64>, &DVector<f64>)>,
+    x: &DVector<f64>,
+) -> Option<DVector<f64>> {
+    let n = x.len();
+    let mut qp = QPProblem::new(DMatrix::identity(n, n), -x, a.clone(), b.clone());
+    if let Some((e, d)) = eq {
+        qp = qp.with_equality(e.clone(), d.clone());
+    }
+    let r = ActiveSetQP::default().solve(&qp);
+    r.converged.then_some(r.x)
+}
+
 /// Project onto the probability simplex.
 pub fn project_simplex(v: &DVector<f64>, _n: usize) -> DVector<f64> {
+    if v.is_empty() || v.iter().any(|x| !x.is_finite()) {
+        return DVector::from_element(v.len(), f64::NAN);
+    }
     let mut sorted: Vec<f64> = v.iter().copied().collect();
-    sorted.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    sorted.sort_by(|a, b| b.total_cmp(a));
     let cumsum: Vec<f64> = sorted
         .iter()
         .scan(0.0_f64, |acc, &val| {
@@ -137,20 +193,22 @@ pub fn verify_convexity_midpoint(
     }
 }
 
-/// Intersection of two convex sets using alternating projection.
+/// A point in both sets, by alternating projection. `None` means none was
+/// found, which does not prove that the intersection is empty.
 pub fn intersect(set1: &ConvexSet, set2: &ConvexSet, tol: f64) -> Option<DVector<f64>> {
-    let n = match set1 {
-        ConvexSet::Ball { center, .. } => center.nrows(),
-        ConvexSet::Box { lower, .. } => lower.nrows(),
-        ConvexSet::Halfspace { a, .. } => a.nrows(),
-        ConvexSet::Affine { a, .. } => a.ncols(),
-        ConvexSet::Simplex { n } => *n,
-        ConvexSet::Polyhedron { a, .. } => a.ncols(),
-    };
-    let mut x = DVector::zeros(n);
-    for _ in 0..100 {
-        x = set1.project(&set2.project(&x));
+    let n = set1.dim();
+    if set2.dim() != n {
+        return None;
     }
+
+    let mut x = DVector::zeros(n);
+    for _ in 0..10_000 {
+        x = set1.project(&set2.project(&x));
+        if set2.contains(&x, tol) || x.iter().any(|v| v.is_nan()) {
+            break;
+        }
+    }
+
     if set1.contains(&x, tol) && set2.contains(&x, tol) {
         Some(x)
     } else {
