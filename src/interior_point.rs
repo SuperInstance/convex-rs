@@ -1,10 +1,8 @@
 //! Interior point methods: barrier functions, central path.
 
-use crate::DVector;
-#[cfg(test)]
-use crate::DMatrix;
 use crate::convex_functions::Objective;
-use serde::{Serialize, Deserialize};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// Type alias for inequality constraint closures.
 pub type ConstraintFn = Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>;
@@ -19,10 +17,7 @@ pub struct LogBarrier {
 }
 
 impl LogBarrier {
-    pub fn new(
-        constraints: Vec<ConstraintFn>,
-        t: f64,
-    ) -> Self {
+    pub fn new(constraints: Vec<ConstraintFn>, t: f64) -> Self {
         Self { constraints, t }
     }
 
@@ -31,10 +26,10 @@ impl LogBarrier {
         let mut sum = 0.0;
         for g in &self.constraints {
             let gi = g(x);
-            if gi >= 0.0 {
+            if gi.is_nan() || gi >= 0.0 {
                 return f64::INFINITY;
             }
-            sum += (-gi).ln();
+            sum -= (-gi).ln();
         }
         sum
     }
@@ -49,7 +44,7 @@ impl LogBarrier {
                 return DVector::zeros(n);
             }
             // Numerical gradient of g_i
-            let h = 1e-8;
+            let h = 6e-6 * x.amax().max(1.0);
             for j in 0..n {
                 let mut xp = x.clone();
                 xp[j] += h;
@@ -84,7 +79,7 @@ pub struct IPMResult {
 pub struct InteriorPoint {
     pub max_outer: usize,
     pub max_inner: usize,
-    pub mu: f64,           // Barrier parameter growth factor
+    pub mu: f64, // Barrier parameter growth factor
     pub tol: f64,
     pub initial_t: f64,
 }
@@ -111,7 +106,11 @@ impl InteriorPoint {
         }
     }
 
-    /// Minimize f(x) subject to g_i(x) <= 0 using barrier method.
+    /// Minimize a convex `f` subject to `g_i(x) <= 0`, from a strictly
+    /// feasible `x0`, by damped Newton steps along the central path.
+    ///
+    /// `converged` is true only when the last centering finished and the gap
+    /// bound `m / t` is below `tol`. The bound assumes convex `f` and `g_i`.
     pub fn optimize(
         &self,
         f: &dyn Objective,
@@ -121,76 +120,148 @@ impl InteriorPoint {
         let mut x = x0.clone();
         let mut t = self.initial_t;
         let mut central_path = Vec::new();
+        let mut iterations = 0;
         let mut converged = false;
+        let start_ok = x.iter().all(|v| v.is_finite())
+            && barrier.is_strictly_feasible(&x)
+            && f.eval(&x).is_finite()
+            && t.is_finite()
+            && t > 0.0
+            && self.mu > 1.0;
 
-        for outer in 0..self.max_outer {
-            // Centering step: minimize t*f(x) + φ(x) using Newton's method
-            let _barrier_clone = LogBarrier::new(
-                // We can't clone closures, so we'll use numerical methods inline
-                vec![],
-                t,
-            );
-            // Approximate centering via gradient descent on t*f(x) - barrier
-            for _ in 0..self.max_inner {
-                let obj_grad = f.gradient(&x);
-                let bar_grad = barrier.gradient(&x);
-                let combined_grad = &obj_grad * t - &bar_grad;
-
-                if combined_grad.norm() < self.tol {
-                    break;
-                }
-
-                // Simple gradient step
-                let step = 1.0 / (t + 1.0);
-                let x_new = &x - &combined_grad * step;
-
-                // Check feasibility
-                if barrier.is_strictly_feasible(&x_new) {
-                    x = x_new;
-                } else {
-                    // Reduce step to maintain feasibility
-                    let mut s = step;
-                    for _ in 0..20 {
-                        s *= 0.5;
-                        let x_reduced = &x - &combined_grad * s;
-                        if barrier.is_strictly_feasible(&x_reduced) {
-                            x = x_reduced;
-                            break;
-                        }
-                    }
-                }
-            }
-
+        for _ in 0..if start_ok { self.max_outer } else { 0 } {
+            iterations += 1;
+            let centered = self.center(f, barrier, &mut x, t);
             central_path.push(x.clone());
-
-            // Check duality gap: m/t < tolerance (m = number of constraints)
-            let m = barrier.constraints.len();
-            let gap = m as f64 / t;
-            if gap < self.tol {
-                converged = true;
-                let val = f.eval(&x);
-                return IPMResult {
-                    x,
-                    value: val,
-                    iterations: outer + 1,
-                    converged,
-                    central_path,
-                    barrier_param: t,
-                };
+            if !centered {
+                break;
             }
-
+            if barrier.constraints.len() as f64 / t < self.tol {
+                converged = true;
+                break;
+            }
             t *= self.mu;
         }
 
-        let val = f.eval(&x);
+        let value = f.eval(&x);
         IPMResult {
             x,
-            value: val,
-            iterations: self.max_outer,
+            value,
+            iterations,
             converged,
             central_path,
             barrier_param: t,
         }
+    }
+
+    /// Newton's method on `t f(x) - sum ln(-g_i(x))`. True if it finished.
+    fn center(
+        &self,
+        f: &dyn Objective,
+        barrier: &LogBarrier,
+        x: &mut DVector<f64>,
+        t: f64,
+    ) -> bool {
+        let n = x.len();
+        let phi = |z: &DVector<f64>| {
+            let b: f64 = barrier
+                .constraints
+                .iter()
+                .map(|g| {
+                    let v = g(z);
+                    if v < 0.0 {
+                        -(-v).ln()
+                    } else {
+                        f64::INFINITY
+                    }
+                })
+                .sum();
+            t * f.eval(z) + b
+        };
+        let moved = |z: &DVector<f64>, j: usize, h: f64| {
+            let mut y = z.clone();
+            y[j] += h;
+            y
+        };
+
+        for _ in 0..self.max_inner {
+            let mut grad = f.gradient(x) * t + barrier.gradient(x);
+            let mut hess = DMatrix::zeros(n, n);
+            for j in 0..n {
+                let h = 1e-5 * x[j].abs().max(1.0);
+                let column =
+                    (f.gradient(&moved(x, j, h)) - f.gradient(&moved(x, j, -h))) * t / (2.0 * h);
+                hess.set_column(j, &column);
+            }
+            for g in &barrier.constraints {
+                let gi = g(x);
+                let h = 1e-4 * x.amax().max(1.0);
+                let slope = DVector::from_fn(n, |j, _| {
+                    (g(&moved(x, j, h)) - g(&moved(x, j, -h))) / (2.0 * h)
+                });
+                hess += &slope * slope.transpose() / (gi * gi);
+                // Curvature of the constraint itself, zero for a linear one.
+                for j in 0..n {
+                    for k in 0..n {
+                        let second = (g(&moved(&moved(x, j, h), k, h))
+                            - g(&moved(&moved(x, j, h), k, -h))
+                            - g(&moved(&moved(x, j, -h), k, h))
+                            + g(&moved(&moved(x, j, -h), k, -h)))
+                            / (4.0 * h * h);
+                        // Ignore differences that are only rounding noise.
+                        if second.abs() > 1e-6 {
+                            hess[(j, k)] += second / -gi;
+                        }
+                    }
+                }
+            }
+            if grad.iter().chain(hess.iter()).any(|v| !v.is_finite()) {
+                return false;
+            }
+            hess = (&hess + hess.transpose()) * 0.5;
+            let mut ridge = 0.0;
+            let chol = loop {
+                let shifted = &hess + DMatrix::identity(n, n) * ridge;
+                if let Some(c) = shifted.cholesky() {
+                    break c;
+                }
+                ridge = if ridge == 0.0 {
+                    1e-12 * (1.0 + hess.amax())
+                } else {
+                    ridge * 10.0
+                };
+                if !ridge.is_finite() {
+                    return false;
+                }
+            };
+            grad.neg_mut();
+            let step = chol.solve(&grad);
+            let decrement = grad.dot(&step); // squared Newton decrement
+            if !decrement.is_finite() || decrement < 0.0 {
+                return false;
+            }
+            if decrement <= 1e-10 {
+                return true;
+            }
+            let start = phi(x);
+            let mut s = 1.0;
+            loop {
+                let next = &*x + &step * s;
+                // Near the center the full step is safe, and phi is too
+                // large there to measure the decrease.
+                let ok = barrier.is_strictly_feasible(&next)
+                    && (decrement < 0.05 || phi(&next) <= start - 0.25 * s * decrement);
+                if ok {
+                    *x = next;
+                    break;
+                }
+                s *= 0.5;
+                if s < 1e-12 {
+                    return false;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -200,18 +271,18 @@ mod tests {
     use crate::convex_functions::QuadraticFunction;
     use approx::assert_abs_diff_eq;
 
-    fn _box_constraints(n: usize) -> Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> {
+    fn _box_constraints(n: usize) -> Vec<ConstraintFn> {
         let mut constraints = Vec::new();
         for i in 0..n {
-            constraints.push(Box::new(move |x: &DVector<f64>| x[i] - 1.0) as Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>);
-            constraints.push(Box::new(move |x: &DVector<f64>| -x[i] - 0.5) as Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>);
+            constraints.push(Box::new(move |x: &DVector<f64>| x[i] - 1.0) as ConstraintFn);
+            constraints.push(Box::new(move |x: &DVector<f64>| -x[i] - 0.5) as ConstraintFn);
         }
         constraints
     }
 
     #[test]
     fn test_barrier_eval() {
-        let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
+        let constraints: Vec<ConstraintFn> = vec![
             Box::new(|x: &DVector<f64>| x[0] - 1.0),
             Box::new(|x: &DVector<f64>| -x[0] - 0.5),
         ];
@@ -223,9 +294,7 @@ mod tests {
 
     #[test]
     fn test_barrier_infeasible() {
-        let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
-            Box::new(|x: &DVector<f64>| x[0] - 1.0),
-        ];
+        let constraints: Vec<ConstraintFn> = vec![Box::new(|x: &DVector<f64>| x[0] - 1.0)];
         let barrier = LogBarrier::new(constraints, 1.0);
         let x = DVector::from_vec(vec![2.0]);
         assert!(!barrier.is_strictly_feasible(&x));
@@ -233,7 +302,7 @@ mod tests {
 
     #[test]
     fn test_barrier_feasible() {
-        let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
+        let constraints: Vec<ConstraintFn> = vec![
             Box::new(|x: &DVector<f64>| x[0] - 1.0),
             Box::new(|x: &DVector<f64>| -x[0] - 1.0),
         ];
@@ -244,7 +313,7 @@ mod tests {
 
     #[test]
     fn test_barrier_gradient() {
-        let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
+        let constraints: Vec<ConstraintFn> = vec![
             Box::new(|x: &DVector<f64>| x[0] - 1.0),
             Box::new(|x: &DVector<f64>| -x[0] - 1.0),
         ];
@@ -260,9 +329,9 @@ mod tests {
         let c = DVector::from_vec(vec![-1.0]);
         let f = QuadraticFunction::new(q, c);
 
-        let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
-            Box::new(|x: &DVector<f64>| x[0] - 2.0),   // x <= 2
-            Box::new(|x: &DVector<f64>| -x[0] - 1.0),   // x >= -1
+        let constraints: Vec<ConstraintFn> = vec![
+            Box::new(|x: &DVector<f64>| x[0] - 2.0),  // x <= 2
+            Box::new(|x: &DVector<f64>| -x[0] - 1.0), // x >= -1
         ];
         let barrier = LogBarrier::new(constraints, 1.0);
 
@@ -279,9 +348,9 @@ mod tests {
         let c = DVector::from_vec(vec![-3.0]);
         let f = QuadraticFunction::new(q, c);
 
-        let constraints: Vec<Box<dyn Fn(&DVector<f64>) -> f64 + Send + Sync>> = vec![
-            Box::new(|x: &DVector<f64>| x[0] - 1.0),   // x <= 1
-            Box::new(|x: &DVector<f64>| -x[0]),          // x >= 0
+        let constraints: Vec<ConstraintFn> = vec![
+            Box::new(|x: &DVector<f64>| x[0] - 1.0), // x <= 1
+            Box::new(|x: &DVector<f64>| -x[0]),      // x >= 0
         ];
         let barrier = LogBarrier::new(constraints, 1.0);
 
@@ -289,6 +358,6 @@ mod tests {
         let x0 = DVector::from_vec(vec![0.5]);
         let result = ipm.optimize(&f, &barrier, &x0);
         // Unconstrained optimum is x = 1.5, but constraint x <= 1 means x* = 1
-        assert!(result.central_path.len() > 0);
+        assert!(!result.central_path.is_empty());
     }
 }

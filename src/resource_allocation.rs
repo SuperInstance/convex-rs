@@ -1,9 +1,8 @@
 //! Resource allocation: optimal distribution under constraints.
 
-use crate::{DVector, DMatrix};
-use crate::convex_functions::Objective;
-use crate::gradient_descent::{GradientDescent, StepSize};
-use serde::{Serialize, Deserialize};
+use crate::quadratic_programming::{ActiveSetQP, QPProblem};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// A resource allocation agent with utility function and budget constraint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,7 +18,12 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(id: usize, utility_weights: DVector<f64>, risk_aversion: f64, budget: f64) -> Self {
-        Self { id, utility_weights, risk_aversion, budget }
+        Self {
+            id,
+            utility_weights,
+            risk_aversion,
+            budget,
+        }
     }
 
     /// Compute utility for a given resource allocation.
@@ -66,143 +70,127 @@ pub struct AllocationResult {
 }
 
 /// Utility for the social welfare optimization problem.
-struct SocialWelfareObjective {
-    agents: Vec<Agent>,
-    n_resources: usize,
-}
-
-impl Objective for SocialWelfareObjective {
-    fn eval(&self, x: &DVector<f64>) -> f64 {
-        let n_agents = self.agents.len();
-        let mut total = 0.0;
-        for i in 0..n_agents {
-            let alloc = x.rows(i * self.n_resources, self.n_resources);
-            total -= self.agents[i].utility(&alloc.into_owned());
-        }
-        total
-    }
-
-    fn gradient(&self, x: &DVector<f64>) -> DVector<f64> {
-        let n_agents = self.agents.len();
-        let mut grad = DVector::zeros(x.nrows());
-        for i in 0..n_agents {
-            let alloc = x.rows(i * self.n_resources, self.n_resources).into_owned();
-            let g = self.agents[i].utility_gradient(&alloc);
-            for j in 0..self.n_resources {
-                grad[i * self.n_resources + j] = -g[j];
-            }
-        }
-        grad
-    }
-}
-
 impl ResourceAllocation {
     pub fn new(agents: Vec<Agent>, total_resources: DVector<f64>) -> Self {
         let n_resources = total_resources.nrows();
-        Self { agents, total_resources, n_resources }
+        Self {
+            agents,
+            total_resources,
+            n_resources,
+        }
     }
 
-    /// Solve: maximize social welfare = Σ U_i(x_i) subject to:
-    /// - Σ x_i <= total_resources (resource constraints)
-    /// - x_i >= 0 (non-negativity)
-    /// - Σ_j x_{i,j} <= budget_i (budget constraints)
+    /// Maximize the sum of utilities subject to `x >= 0`, each agent's total
+    /// within its budget, and each resource within its supply.
+    ///
+    /// Needs positive `risk_aversion` for every agent; zero is not supported.
+    /// Invalid input gives zero allocations with `converged` and `feasible`
+    /// false.
     pub fn allocate(&self) -> AllocationResult {
         let n_agents = self.agents.len();
         let n_res = self.n_resources;
         let dim = n_agents * n_res;
-
-        // Start with proportional allocation
-        let total_budget: f64 = self.agents.iter().map(|a| a.budget).sum();
-        let mut x = DVector::zeros(dim);
-        for i in 0..n_agents {
-            let share = self.agents[i].budget / total_budget;
-            for j in 0..n_res {
-                x[i * n_res + j] = share * self.total_resources[j] / (1.0 + self.agents[i].risk_aversion);
-            }
+        if !self.valid() || self.agents.iter().any(|a| a.risk_aversion <= 0.0) {
+            return self.rejected();
         }
 
-        // Project onto feasible set
-        let obj = SocialWelfareObjective {
-            agents: self.agents.clone(),
-            n_resources: n_res,
-        };
-
-        // Use projected gradient descent
-        let gd = GradientDescent::new(
-            StepSize::Backtracking { alpha: 1.0, beta: 0.8, c: 1e-4 },
-            2000,
-            1e-8,
-        );
-
-        let result = gd.optimize(&obj, &x);
-
-        // Project onto feasible set
-        let mut allocs = Vec::new();
-        let mut utilities = Vec::new();
-        let mut feasible = true;
-
+        let mut q = DMatrix::zeros(dim, dim);
+        let mut c = DVector::zeros(dim);
+        let mut a = DMatrix::zeros(dim + n_agents + n_res, dim);
+        let mut b = DVector::zeros(dim + n_agents + n_res);
         for i in 0..n_agents {
-            let mut alloc = result.x.rows(i * n_res, n_res).into_owned();
-            // Project onto non-negative orthant and budget
+            b[dim + i] = self.agents[i].budget;
             for j in 0..n_res {
-                alloc[j] = alloc[j].max(0.0);
+                let v = i * n_res + j;
+                q[(v, v)] = self.agents[i].risk_aversion;
+                c[v] = -self.agents[i].utility_weights[j];
+                a[(v, v)] = -1.0;
+                a[(dim + i, v)] = 1.0;
+                a[(dim + n_agents + j, v)] = 1.0;
             }
-            let agent_total: f64 = alloc.sum();
-            if agent_total > self.agents[i].budget {
-                alloc *= self.agents[i].budget / agent_total;
-            }
-            utilities.push(self.agents[i].utility(&alloc));
-            allocs.push(alloc);
-        }
-
-        // Check resource feasibility
-        let mut total_used = DVector::zeros(n_res);
-        for alloc in &allocs {
-            total_used += alloc;
         }
         for j in 0..n_res {
-            if total_used[j] > self.total_resources[j] + 1e-6 {
-                feasible = false;
-                // Scale down proportionally
-                let scale = self.total_resources[j] / total_used[j];
-                for alloc in &mut allocs {
-                    alloc[j] *= scale;
-                }
-            }
+            b[dim + n_agents + j] = self.total_resources[j];
+        }
+        let solved = ActiveSetQP::new(20 * (dim + 10), 1e-9).solve(&QPProblem::new(q, c, a, b));
+        if !solved.converged {
+            return self.rejected();
         }
 
-        let social_welfare: f64 = utilities.iter().sum();
+        let allocations: Vec<DVector<f64>> = (0..n_agents)
+            .map(|i| DVector::from_fn(n_res, |j, _| solved.x[i * n_res + j].max(0.0)))
+            .collect();
+        self.result(allocations, true, true)
+    }
 
+    /// Split every resource in proportion to the budgets (a formula, not a
+    /// search). `feasible` is false if a share is larger than the agent's budget.
+    pub fn proportional_fair(&self) -> AllocationResult {
+        let total_budget: f64 = self.agents.iter().map(|a| a.budget).sum();
+        if !self.valid() || total_budget <= 0.0 {
+            return self.rejected();
+        }
+        let allocations: Vec<DVector<f64>> = self
+            .agents
+            .iter()
+            .map(|agent| {
+                self.total_resources
+                    .map(|r| r * (agent.budget / total_budget))
+            })
+            .collect();
+        let feasible = allocations
+            .iter()
+            .zip(&self.agents)
+            .all(|(x, agent)| x.sum() <= agent.budget * (1.0 + 1e-12));
+        self.result(allocations, feasible, true)
+    }
+
+    /// At least one agent and resource, finite numbers, matching sizes, and
+    /// no negative budget or supply.
+    fn valid(&self) -> bool {
+        let n = self.n_resources;
+        let good = |v: &f64| v.is_finite() && *v >= 0.0;
+        n > 0
+            && !self.agents.is_empty()
+            && self.total_resources.len() == n
+            && self.total_resources.iter().all(good)
+            && self.agents.iter().all(|a| {
+                good(&a.budget)
+                    && a.risk_aversion.is_finite()
+                    && a.utility_weights.len() == n
+                    && a.utility_weights.iter().all(|w| w.is_finite())
+            })
+    }
+
+    fn rejected(&self) -> AllocationResult {
+        let zeros = vec![DVector::zeros(self.n_resources); self.agents.len()];
         AllocationResult {
-            allocations: allocs,
-            social_welfare,
-            utilities,
-            feasible,
-            converged: result.converged,
+            allocations: zeros,
+            social_welfare: f64::NAN,
+            utilities: vec![f64::NAN; self.agents.len()],
+            feasible: false,
+            converged: false,
         }
     }
 
-    /// Proportional fair allocation (each agent gets share proportional to budget).
-    pub fn proportional_fair(&self) -> AllocationResult {
-        let total_budget: f64 = self.agents.iter().map(|a| a.budget).sum();
-        let mut allocs = Vec::new();
-        let mut utilities = Vec::new();
-
-        for agent in &self.agents {
-            let share = agent.budget / total_budget;
-            let alloc: DVector<f64> = self.total_resources.map(|r| r * share);
-            utilities.push(agent.utility(&alloc));
-            allocs.push(alloc);
-        }
-
-        let social_welfare: f64 = utilities.iter().sum();
-
+    fn result(
+        &self,
+        allocations: Vec<DVector<f64>>,
+        feasible: bool,
+        converged: bool,
+    ) -> AllocationResult {
+        let utilities: Vec<f64> = self
+            .agents
+            .iter()
+            .zip(&allocations)
+            .map(|(a, x)| a.utility(x))
+            .collect();
         AllocationResult {
-            allocations: allocs,
-            social_welfare,
+            social_welfare: utilities.iter().sum(),
+            allocations,
             utilities,
-            feasible: true,
-            converged: true,
+            feasible,
+            converged,
         }
     }
 }
@@ -240,10 +228,10 @@ mod tests {
         assert!(result.feasible);
         assert_eq!(result.allocations.len(), 2);
         // Total allocation shouldn't exceed total resources
-        let total_alloc: DVector<f64> = result.allocations.iter().fold(
-            DVector::zeros(2),
-            |acc, a| acc + a,
-        );
+        let total_alloc: DVector<f64> = result
+            .allocations
+            .iter()
+            .fold(DVector::zeros(2), |acc, a| acc + a);
         assert!(total_alloc[0] <= 20.0 + 1e-6);
         assert!(total_alloc[1] <= 20.0 + 1e-6);
     }

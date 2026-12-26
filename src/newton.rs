@@ -1,10 +1,10 @@
 //! Newton's method: Hessian-based, damped Newton, convergence analysis.
 
-use crate::DVector;
+use crate::convex_functions::Objective;
 #[cfg(test)]
 use crate::DMatrix;
-use crate::convex_functions::Objective;
-use serde::{Serialize, Deserialize};
+use crate::DVector;
+use serde::{Deserialize, Serialize};
 
 /// Newton step result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +48,11 @@ impl Default for NewtonMethod {
 
 impl NewtonMethod {
     pub fn new(max_iter: usize, tol: f64) -> Self {
-        Self { max_iter, tol, ..Default::default() }
+        Self {
+            max_iter,
+            tol,
+            ..Default::default()
+        }
     }
 
     /// Pure Newton (no line search, damping = 1).
@@ -72,9 +76,16 @@ impl NewtonMethod {
     /// Run Newton's method.
     pub fn optimize(&self, f: &dyn Objective, x0: &DVector<f64>) -> NewtonResult {
         let mut x = x0.clone();
-        let mut history = Vec::with_capacity(self.max_iter);
+        let mut history = Vec::new();
 
-        for k in 0..self.max_iter {
+        // A shrink factor outside (0, 1) would never end the line search.
+        let max_iter = if self.line_search && !(self.bt_beta > 0.0 && self.bt_beta < 1.0) {
+            0
+        } else {
+            self.max_iter
+        };
+
+        for k in 0..max_iter {
             let val = f.eval(&x);
             let grad = f.gradient(&x);
             let grad_norm = grad.norm();
@@ -117,7 +128,7 @@ impl NewtonMethod {
         NewtonResult {
             x,
             value: val,
-            iterations: self.max_iter,
+            iterations: history.len() - 1,
             converged: grad.norm() < self.tol,
             gradient_norm: grad.norm(),
             history,
@@ -154,6 +165,9 @@ impl NewtonMethod {
 pub fn newton_decrement(f: &dyn Objective, x: &DVector<f64>) -> f64 {
     let grad = f.gradient(x);
     let hess = f.hessian(x);
+    if hess.iter().any(|v| !v.is_finite()) {
+        return f64::NAN;
+    }
     if let Some(h_inv) = hess.try_inverse() {
         grad.dot(&(h_inv * &grad))
     } else {

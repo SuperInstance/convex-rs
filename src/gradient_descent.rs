@@ -1,8 +1,8 @@
 //! Gradient descent with step size selection and convergence analysis.
 
-use crate::{DVector, DMatrix};
 use crate::convex_functions::Objective;
-use serde::{Serialize, Deserialize};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// Step size strategy for gradient descent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,16 +56,26 @@ impl Default for GradientDescent {
 
 impl GradientDescent {
     pub fn new(step_size: StepSize, max_iter: usize, tol: f64) -> Self {
-        Self { step_size, max_iter, tol }
+        Self {
+            step_size,
+            max_iter,
+            tol,
+        }
     }
 
     /// Run gradient descent.
     pub fn optimize(&self, f: &dyn Objective, x0: &DVector<f64>) -> GDResult {
         let mut x = x0.clone();
-        let mut history = Vec::with_capacity(self.max_iter);
+        let mut history = Vec::new();
         let mut converged = false;
 
-        for k in 0..self.max_iter {
+        // A shrink factor outside (0, 1) would never end the line search.
+        let max_iter = match self.step_size {
+            StepSize::Backtracking { beta, .. } if !(beta > 0.0 && beta < 1.0) => 0,
+            _ => self.max_iter,
+        };
+
+        for k in 0..max_iter {
             let val = f.eval(&x);
             let grad = f.gradient(&x);
             let grad_norm = grad.norm();
@@ -84,6 +94,10 @@ impl GradientDescent {
                 };
             }
 
+            if !grad_norm.is_finite() {
+                break;
+            }
+
             let alpha = self.compute_step(f, &x, &grad, k);
 
             x = &x - &grad * alpha;
@@ -96,14 +110,20 @@ impl GradientDescent {
         GDResult {
             x,
             value: val,
-            iterations: self.max_iter,
+            iterations: history.len() - 1,
             converged,
             gradient_norm: grad.norm(),
             history,
         }
     }
 
-    fn compute_step(&self, f: &dyn Objective, x: &DVector<f64>, grad: &DVector<f64>, k: usize) -> f64 {
+    fn compute_step(
+        &self,
+        f: &dyn Objective,
+        x: &DVector<f64>,
+        grad: &DVector<f64>,
+        k: usize,
+    ) -> f64 {
         match &self.step_size {
             StepSize::Fixed(a) => *a,
             StepSize::Diminishing { alpha0, beta } => alpha0 / (1.0 + beta * k as f64),
@@ -147,9 +167,16 @@ pub fn estimate_convergence_rate(history: &[f64]) -> f64 {
 
 /// Compute the Lipschitz constant of the gradient from a quadratic function's Hessian.
 pub fn lipschitz_constant(hessian: &DMatrix<f64>) -> f64 {
+    if !hessian.is_square() || hessian.iter().any(|v| !v.is_finite()) {
+        return f64::NAN;
+    }
     let sym = (hessian + hessian.transpose()) * 0.5;
     let eig = sym.symmetric_eigen();
-    eig.eigenvalues.iter().copied().fold(f64::NEG_INFINITY, f64::max).max(0.0)
+    eig.eigenvalues
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max)
+        .max(0.0)
 }
 
 #[cfg(test)]
@@ -179,7 +206,11 @@ mod tests {
     fn test_gd_backtracking_converges() {
         let f = simple_quadratic();
         let gd = GradientDescent::new(
-            StepSize::Backtracking { alpha: 1.0, beta: 0.5, c: 1e-4 },
+            StepSize::Backtracking {
+                alpha: 1.0,
+                beta: 0.5,
+                c: 1e-4,
+            },
             10000,
             1e-10,
         );
@@ -194,7 +225,10 @@ mod tests {
     fn test_gd_diminishing_step() {
         let f = simple_quadratic();
         let gd = GradientDescent::new(
-            StepSize::Diminishing { alpha0: 0.5, beta: 0.01 },
+            StepSize::Diminishing {
+                alpha0: 0.5,
+                beta: 0.01,
+            },
             10000,
             1e-8,
         );
@@ -208,7 +242,11 @@ mod tests {
     fn test_gd_history_decreasing() {
         let f = simple_quadratic();
         let gd = GradientDescent::new(
-            StepSize::Backtracking { alpha: 1.0, beta: 0.8, c: 1e-4 },
+            StepSize::Backtracking {
+                alpha: 1.0,
+                beta: 0.8,
+                c: 1e-4,
+            },
             1000,
             1e-12,
         );
@@ -216,7 +254,12 @@ mod tests {
         let result = gd.optimize(&f, &x0);
         // Values should be (approximately) non-increasing
         for w in result.history.windows(2) {
-            assert!(w[1] <= w[0] + 1e-6, "History not decreasing: {} > {}", w[1], w[0]);
+            assert!(
+                w[1] <= w[0] + 1e-6,
+                "History not decreasing: {} > {}",
+                w[1],
+                w[0]
+            );
         }
     }
 

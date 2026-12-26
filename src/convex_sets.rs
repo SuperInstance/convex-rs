@@ -1,7 +1,8 @@
 //! Convex sets: verification, membership tests, projections.
 
-use crate::{DVector, DMatrix};
-use serde::{Serialize, Deserialize};
+use crate::quadratic_programming::{ActiveSetQP, QPProblem};
+use crate::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
 
 /// A convex set representation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,7 +14,10 @@ pub enum ConvexSet {
     /// Ball: {x | ||x - c|| <= r}
     Ball { center: DVector<f64>, radius: f64 },
     /// Box: {x | l <= x <= u} (component-wise)
-    Box { lower: DVector<f64>, upper: DVector<f64> },
+    Box {
+        lower: DVector<f64>,
+        upper: DVector<f64>,
+    },
     /// Polyhedron: {x | Ax <= b, Cx = d}
     Polyhedron {
         a: DMatrix<f64>,
@@ -38,12 +42,11 @@ impl ConvexSet {
                 let diff = x - center;
                 diff.norm() <= radius + tol
             }
-            ConvexSet::Box { lower, upper } => {
-                x.iter()
-                    .zip(lower.iter())
-                    .zip(upper.iter())
-                    .all(|((xi, li), ui)| *li - tol <= *xi && *xi <= *ui + tol)
-            }
+            ConvexSet::Box { lower, upper } => x
+                .iter()
+                .zip(lower.iter())
+                .zip(upper.iter())
+                .all(|((xi, li), ui)| *li - tol <= *xi && *xi <= *ui + tol),
             ConvexSet::Polyhedron { a, b, c, d } => {
                 let ax = a * x;
                 if !ax.iter().zip(b.iter()).all(|(v, bi)| *v <= bi + tol) {
@@ -51,7 +54,10 @@ impl ConvexSet {
                 }
                 if let (Some(c_mat), Some(d_vec)) = (c, d) {
                     let cx = c_mat * x;
-                    return cx.iter().zip(d_vec.iter()).all(|(v, di)| (*v - di).abs() < tol);
+                    return cx
+                        .iter()
+                        .zip(d_vec.iter())
+                        .all(|(v, di)| (*v - di).abs() < tol);
                 }
                 true
             }
@@ -65,17 +71,25 @@ impl ConvexSet {
     }
 
     /// Project a point onto the convex set.
+    ///
+    /// The result is all NaN when there is no nearest point to give: an empty
+    /// set, mismatched sizes, or non-finite input.
     pub fn project(&self, x: &DVector<f64>) -> DVector<f64> {
+        let none = || DVector::from_element(x.len(), f64::NAN);
+        if x.iter().any(|v| !v.is_finite()) || self.dim() != x.len() {
+            return none();
+        }
         match self {
             ConvexSet::Box { lower, upper } => {
-                let data: Vec<f64> = x.iter()
-                    .zip(lower.iter())
-                    .zip(upper.iter())
-                    .map(|((xi, li), ui)| xi.max(*li).min(*ui))
-                    .collect();
-                DVector::from_vec(data)
+                if upper.len() != x.len() || !lower.iter().zip(upper.iter()).all(|(l, u)| l <= u) {
+                    return none();
+                }
+                DVector::from_fn(x.len(), |i, _| x[i].max(lower[i]).min(upper[i]))
             }
             ConvexSet::Ball { center, radius } => {
+                if radius.is_nan() || *radius < 0.0 {
+                    return none();
+                }
                 let diff = x - center;
                 let norm = diff.norm();
                 if norm <= *radius {
@@ -84,8 +98,37 @@ impl ConvexSet {
                     center + (diff * (1.0 / norm)) * *radius
                 }
             }
+            ConvexSet::Halfspace { a, b } => {
+                let excess = a.dot(x) - b;
+                if excess <= 0.0 {
+                    x.clone()
+                } else if a.norm_squared() > 0.0 {
+                    x - a * (excess / a.norm_squared())
+                } else {
+                    none()
+                }
+            }
+            ConvexSet::Affine { a, b } => {
+                let none_row = DMatrix::zeros(0, x.len());
+                nearest(&none_row, &DVector::zeros(0), Some((a, b)), x).unwrap_or_else(none)
+            }
+            ConvexSet::Polyhedron { a, b, c, d } => {
+                let eq = c.as_ref().zip(d.as_ref());
+                nearest(a, b, eq, x).unwrap_or_else(none)
+            }
             ConvexSet::Simplex { n } => project_simplex(x, *n),
-            _ => x.clone(),
+        }
+    }
+
+    /// The number of coordinates of a point of this set.
+    fn dim(&self) -> usize {
+        match self {
+            ConvexSet::Ball { center, .. } => center.nrows(),
+            ConvexSet::Box { lower, .. } => lower.nrows(),
+            ConvexSet::Halfspace { a, .. } => a.nrows(),
+            ConvexSet::Affine { a, .. } => a.ncols(),
+            ConvexSet::Simplex { n } => *n,
+            ConvexSet::Polyhedron { a, .. } => a.ncols(),
         }
     }
 
@@ -95,10 +138,29 @@ impl ConvexSet {
     }
 }
 
+/// The point of {z | Az <= b, Ez = d} nearest to `x`, solved as a QP.
+fn nearest(
+    a: &DMatrix<f64>,
+    b: &DVector<f64>,
+    eq: Option<(&DMatrix<f64>, &DVector<f64>)>,
+    x: &DVector<f64>,
+) -> Option<DVector<f64>> {
+    let n = x.len();
+    let mut qp = QPProblem::new(DMatrix::identity(n, n), -x, a.clone(), b.clone());
+    if let Some((e, d)) = eq {
+        qp = qp.with_equality(e.clone(), d.clone());
+    }
+    let r = ActiveSetQP::default().solve(&qp);
+    r.converged.then_some(r.x)
+}
+
 /// Project onto the probability simplex.
 pub fn project_simplex(v: &DVector<f64>, _n: usize) -> DVector<f64> {
+    if v.is_empty() || v.iter().any(|x| !x.is_finite()) {
+        return DVector::from_element(v.len(), f64::NAN);
+    }
     let mut sorted: Vec<f64> = v.iter().copied().collect();
-    sorted.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    sorted.sort_by(|a, b| b.total_cmp(a));
     let cumsum: Vec<f64> = sorted
         .iter()
         .scan(0.0_f64, |acc, &val| {
@@ -131,20 +193,22 @@ pub fn verify_convexity_midpoint(
     }
 }
 
-/// Intersection of two convex sets using alternating projection.
+/// A point in both sets, by alternating projection. `None` means none was
+/// found, which does not prove that the intersection is empty.
 pub fn intersect(set1: &ConvexSet, set2: &ConvexSet, tol: f64) -> Option<DVector<f64>> {
-    let n = match set1 {
-        ConvexSet::Ball { center, .. } => center.nrows(),
-        ConvexSet::Box { lower, .. } => lower.nrows(),
-        ConvexSet::Halfspace { a, .. } => a.nrows(),
-        ConvexSet::Affine { a, .. } => a.ncols(),
-        ConvexSet::Simplex { n } => *n,
-        ConvexSet::Polyhedron { a, .. } => a.ncols(),
-    };
-    let mut x = DVector::zeros(n);
-    for _ in 0..100 {
-        x = set1.project(&set2.project(&x));
+    let n = set1.dim();
+    if set2.dim() != n {
+        return None;
     }
+
+    let mut x = DVector::zeros(n);
+    for _ in 0..10_000 {
+        x = set1.project(&set2.project(&x));
+        if set2.contains(&x, tol) || x.iter().any(|v| v.is_nan()) {
+            break;
+        }
+    }
+
     if set1.contains(&x, tol) && set2.contains(&x, tol) {
         Some(x)
     } else {
@@ -161,14 +225,20 @@ mod tests {
     #[test]
     fn test_ball_contains_center() {
         let center = DVector::from_vec(vec![1.0, 2.0, 3.0]);
-        let ball = ConvexSet::Ball { center: center.clone(), radius: 2.0 };
+        let ball = ConvexSet::Ball {
+            center: center.clone(),
+            radius: 2.0,
+        };
         assert!(ball.contains(&center, 1e-10));
     }
 
     #[test]
     fn test_ball_boundary() {
         let center = DVector::from_vec(vec![0.0, 0.0]);
-        let ball = ConvexSet::Ball { center: center.clone(), radius: 1.0 };
+        let ball = ConvexSet::Ball {
+            center: center.clone(),
+            radius: 1.0,
+        };
         let on_boundary = DVector::from_vec(vec![1.0, 0.0]);
         assert!(ball.contains(&on_boundary, 1e-10));
     }
@@ -176,7 +246,10 @@ mod tests {
     #[test]
     fn test_ball_outside() {
         let center = DVector::from_vec(vec![0.0, 0.0]);
-        let ball = ConvexSet::Ball { center, radius: 1.0 };
+        let ball = ConvexSet::Ball {
+            center,
+            radius: 1.0,
+        };
         let outside = DVector::from_vec(vec![2.0, 0.0]);
         assert!(!ball.contains(&outside, 1e-10));
     }
@@ -235,7 +308,10 @@ mod tests {
     #[test]
     fn test_project_onto_ball() {
         let center = DVector::from_vec(vec![0.0, 0.0]);
-        let ball = ConvexSet::Ball { center, radius: 1.0 };
+        let ball = ConvexSet::Ball {
+            center,
+            radius: 1.0,
+        };
         let point = DVector::from_vec(vec![3.0, 4.0]);
         let proj = ball.project(&point);
         assert_abs_diff_eq!(proj.norm(), 1.0, epsilon = 1e-10);
@@ -271,9 +347,18 @@ mod tests {
     #[test]
     fn test_all_sets_are_convex() {
         let sets = vec![
-            ConvexSet::Ball { center: DVector::zeros(2), radius: 1.0 },
-            ConvexSet::Box { lower: DVector::from_vec(vec![-1.0, -1.0]), upper: DVector::from_vec(vec![1.0, 1.0]) },
-            ConvexSet::Halfspace { a: DVector::from_vec(vec![1.0, 0.0]), b: 1.0 },
+            ConvexSet::Ball {
+                center: DVector::zeros(2),
+                radius: 1.0,
+            },
+            ConvexSet::Box {
+                lower: DVector::from_vec(vec![-1.0, -1.0]),
+                upper: DVector::from_vec(vec![1.0, 1.0]),
+            },
+            ConvexSet::Halfspace {
+                a: DVector::from_vec(vec![1.0, 0.0]),
+                b: 1.0,
+            },
             ConvexSet::Simplex { n: 3 },
         ];
         for s in &sets {
