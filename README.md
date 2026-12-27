@@ -10,7 +10,7 @@ Or in `Cargo.toml`:
 
 ```toml
 [dependencies]
-convex-rs = "0.1.1"
+convex-rs = "0.1.2"
 ```
 
 Docs: https://docs.rs/convex-rs · crates.io: https://crates.io/crates/convex-rs
@@ -27,7 +27,7 @@ Zero unsafe code. LP, QP, projections, the interior point method and resource al
 
 ```toml
 [dependencies]
-convex-rs = "0.1.1"
+convex-rs = "0.1.2"
 ```
 
 ## Quick Start
