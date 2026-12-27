@@ -8,7 +8,7 @@ description = "Convex optimization in Rust — linear programming, quadratic pro
 homepage = "https://crates.io/crates/convex-rs"
 documentation = "https://docs.rs/convex-rs"
 readme = "README.md"
-keywords = ["convex-optimization", "linear-programming", "quadratic-programming", "interior-point", "proximal"]
+keywords = ["convex-optimization", "linear-programming", "quadratic-prog", "interior-point", "proximal"]
 categories = ["mathematics", "algorithms", "science"]
 
 [dependencies]
