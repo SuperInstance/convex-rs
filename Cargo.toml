@@ -5,6 +5,11 @@ edition = "2021"
 license = "MIT"
 repository = "https://github.com/SuperInstance/convex-rs"
 description = "Convex optimization in Rust — linear programming, quadratic programming, interior point methods, proximal operators"
+homepage = "https://crates.io/crates/convex-rs"
+documentation = "https://docs.rs/convex-rs"
+readme = "README.md"
+keywords = ["convex-optimization", "linear-programming", "quadratic-programming", "interior-point", "proximal"]
+categories = ["mathematics", "algorithms", "science"]
 
 [dependencies]
 nalgebra = { version = "0.33", features = ["serde-serialize"] }

@@ -1,5 +1,20 @@
 # convex-rs
 
+## Install
+
+```sh
+cargo add convex-rs
+```
+
+Or in `Cargo.toml`:
+
+```toml
+[dependencies]
+convex-rs = "0.1.1"
+```
+
+Docs: https://docs.rs/convex-rs · crates.io: https://crates.io/crates/convex-rs
+
 **Convex optimization in Rust.** Every local minimum is a global minimum.
 
 ---
