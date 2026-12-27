@@ -10,7 +10,7 @@ Or in `Cargo.toml`:
 
 ```toml
 [dependencies]
-convex-rs = "0.1.2"
+convex-rs = "0.1.3"
 ```
 
 Docs: https://docs.rs/convex-rs · crates.io: https://crates.io/crates/convex-rs
@@ -27,7 +27,7 @@ Zero unsafe code. LP, QP, projections, the interior point method and resource al
 
 ```toml
 [dependencies]
-convex-rs = "0.1.2"
+convex-rs = "0.1.3"
 ```
 
 ## Quick Start
@@ -103,8 +103,14 @@ let result = pg.lasso(&a, &b, 1.0, &DVector::zeros(2));
 
 | Version | Released | Changes |
 |---|---|---|
+| 0.1.3 | see crates.io | Hardening: CI fmt/clippy-all-targets, README cross-links. (0.1.2 was pushed but never published.) |
 | 0.1.1 | see crates.io | Correct simplex, QP, projections and interior point. MIT licence. |
 | 0.1.0 | see crates.io | First release. |
+
+## Related crates
+
+- [simulated-anneal](https://crates.io/crates/simulated-anneal) — Simulated annealing optimization framework with multiple temperature schedules and strategies
+- [line-sweep-rs](https://crates.io/crates/line-sweep-rs) — Computational geometry via line sweep: segment intersection, closest pair, rectangle intersection
 
 ## License
 

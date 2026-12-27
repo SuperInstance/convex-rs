@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+Hardening release: version 0.1.2->0.1.3; README install snippet version synced; README related-crates cross-links; CI: fmt + clippy --all-targets + timeout/concurrency caps. Includes the 0.1.2 bump, which was pushed but never published (dirty Cargo.lock).
+
 ## 0.1.1
 
 - Simplex: now two-phase. Infeasible problems no longer report `converged`, negative right-hand sides work, and duals are correct.
